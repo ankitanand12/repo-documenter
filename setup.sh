@@ -1,39 +1,60 @@
 #!/usr/bin/env bash
-# setup.sh — Install repo-documenter rules (and hooks where supported) into a Git repo.
+# setup.sh — Install repo-documenter for a specific AI IDE/agent (or all).
 #
 # Usage:
-#   bash setup.sh [--with-git-hooks] [<repo-root>]
+#   bash setup.sh --target <ide> [--with-git-hooks] [<repo-root>]
+#
+# Targets:
+#   antigravity   Install .agents/plugins/repo-documenter/ only
+#   claude        Install CLAUDE.md + .claude/settings.json + .claude/hooks/ only
+#   copilot       Install .github/copilot-instructions.md only (VS Code Copilot)
+#   cursor        Install .cursor/rules/repo-documenter.mdc only
+#   windsurf      Install .windsurfrules only
+#   gemini        Install GEMINI.md only
+#   all           Install for all supported IDEs/agents
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+TARGET=""
 WITH_GIT_HOOKS=false
 REPO_ARG=""
 
-for arg in "$@"; do
-  case "$arg" in
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --target|-t)
+      TARGET="${2:-}"
+      shift 2
+      ;;
     --with-git-hooks)
       WITH_GIT_HOOKS=true
+      shift
       ;;
     -h|--help)
-      echo "Usage: bash setup.sh [--with-git-hooks] [<repo-root>]"
+      sed -n '2,15p' "$0" | sed 's/^# \?//'
       exit 0
       ;;
     *)
-      REPO_ARG="$arg"
+      REPO_ARG="$1"
+      shift
       ;;
   esac
 done
 
+if [[ -z "$TARGET" ]]; then
+  echo "Error: Please specify --target <ide> so only the files you need are created." >&2
+  echo "Targets: antigravity | claude | copilot | cursor | windsurf | gemini | all" >&2
+  exit 1
+fi
+
 REPO_ROOT="${REPO_ARG:-$(git rev-parse --show-toplevel 2>/dev/null || echo "")}"
 if [[ -z "$REPO_ROOT" ]]; then
   echo "Error: Not inside a Git repository and no <repo-root> argument given." >&2
-  echo "Usage: bash setup.sh [--with-git-hooks] [<repo-root>]" >&2
   exit 1
 fi
 
 REPO_ROOT="$(cd "$REPO_ROOT" && pwd)"
-echo "Installing repo-documenter into: $REPO_ROOT"
+echo "Installing repo-documenter (target: $TARGET) into: $REPO_ROOT"
 echo ""
 
 RULES_CONTENT="$(cat "$SCRIPT_DIR/ide-rules/AGENTS.md")"
@@ -45,7 +66,7 @@ append_rules() {
   mkdir -p "$(dirname "$target")"
 
   if [[ -f "$target" ]] && grep -qF "$MARKER" "$target" 2>/dev/null; then
-    echo "  ✓ Already present in $(basename "$target"), skipping."
+    echo "  ✓ Already present in $target, skipping."
     return
   fi
 
@@ -61,28 +82,27 @@ append_rules() {
     echo "$MARKER_END"
   } >> "$target"
 
-  echo "  ✓ Appended rules to $(basename "$target")"
+  echo "  ✓ Added rules to $target"
 }
 
-write_cursor_rule() {
-  local target="$1"
-  mkdir -p "$(dirname "$target")"
-
-  cat > "$target" <<MDCEOF
----
-description: Automatically document every change and feature in CHANGELOG.md, docs/FEATURES.md, and PROJECT_CONTEXT.md.
-alwaysApply: true
----
-
-$RULES_CONTENT
-MDCEOF
-
-  echo "  ✓ Created $(basename "$target")"
+install_antigravity() {
+  local dest="$REPO_ROOT/.agents/plugins/repo-documenter"
+  mkdir -p "$dest"
+  for item in plugin.json README.md hooks.json assets rules scripts skills; do
+    if [[ -e "$SCRIPT_DIR/$item" ]]; then
+      cp -R "$SCRIPT_DIR/$item" "$dest/"
+    fi
+  done
+  echo "  ✓ Installed Antigravity plugin at .agents/plugins/repo-documenter/"
 }
 
-install_claude_hooks() {
+install_claude() {
+  append_rules "$REPO_ROOT/CLAUDE.md"
+  mkdir -p "$REPO_ROOT/.claude/hooks"
+  cp "$SCRIPT_DIR/scripts/claude_stop_hook.py" "$REPO_ROOT/.claude/hooks/claude_stop_hook.py"
+  chmod +x "$REPO_ROOT/.claude/hooks/claude_stop_hook.py"
+
   local settings_file="$REPO_ROOT/.claude/settings.json"
-  mkdir -p "$(dirname "$settings_file")"
   python3 - "$settings_file" <<'PY'
 import json, os, sys
 path = sys.argv[1]
@@ -98,13 +118,10 @@ if os.path.isfile(path):
 
 hooks = data.setdefault("hooks", {})
 stop_list = hooks.setdefault("Stop", [])
-cmd = "python3 .agents/plugins/repo-documenter/scripts/claude_stop_hook.py"
+cmd = "python3 .claude/hooks/claude_stop_hook.py"
 already = any(
     isinstance(entry, dict)
-    and any(
-        isinstance(h, dict) and h.get("command") == cmd
-        for h in (entry.get("hooks") or [])
-    )
+    and any(isinstance(h, dict) and h.get("command") == cmd for h in (entry.get("hooks") or []))
     for entry in stop_list
 )
 if not already:
@@ -118,45 +135,44 @@ else:
 PY
 }
 
-# 1. Antigravity plugin (full plugin with hooks, skills, rules, scripts)
-echo "[1/7] Antigravity (Antigravity 2.0, Antigravity CLI, Antigravity IDE)..."
-PLUGIN_DEST="$REPO_ROOT/.agents/plugins/repo-documenter"
-mkdir -p "$PLUGIN_DEST"
-for item in plugin.json README.md hooks.json assets rules scripts skills; do
-  if [[ -e "$SCRIPT_DIR/$item" ]]; then
-    cp -R "$SCRIPT_DIR/$item" "$PLUGIN_DEST/"
-  fi
-done
-echo "  ✓ Synced full plugin at .agents/plugins/repo-documenter/"
+install_cursor() {
+  local target="$REPO_ROOT/.cursor/rules/repo-documenter.mdc"
+  mkdir -p "$(dirname "$target")"
+  cat > "$target" <<MDCEOF
+---
+description: Automatically document every change and feature in CHANGELOG.md, docs/FEATURES.md, and PROJECT_CONTEXT.md.
+alwaysApply: true
+---
 
-# 2. Gemini CLI
-echo "[2/7] Gemini CLI..."
-append_rules "$REPO_ROOT/GEMINI.md"
+$RULES_CONTENT
+MDCEOF
+  echo "  ✓ Created .cursor/rules/repo-documenter.mdc"
+}
 
-# 3. Claude Code (rules + Stop hook)
-echo "[3/7] Claude Code..."
-append_rules "$REPO_ROOT/CLAUDE.md"
-install_claude_hooks
+case "$TARGET" in
+  antigravity) install_antigravity ;;
+  claude)      install_claude ;;
+  copilot|vscode) append_rules "$REPO_ROOT/.github/copilot-instructions.md" ;;
+  cursor)      install_cursor ;;
+  windsurf)    append_rules "$REPO_ROOT/.windsurfrules" ;;
+  gemini)      append_rules "$REPO_ROOT/GEMINI.md" ;;
+  all)
+    install_antigravity
+    append_rules "$REPO_ROOT/GEMINI.md"
+    install_claude
+    append_rules "$REPO_ROOT/.github/copilot-instructions.md"
+    install_cursor
+    append_rules "$REPO_ROOT/.windsurfrules"
+    ;;
+  *)
+    echo "Error: Unknown target '$TARGET'. Use: antigravity | claude | copilot | cursor | windsurf | gemini | all" >&2
+    exit 1
+    ;;
+esac
 
-# 4. GitHub Copilot (VS Code)
-echo "[4/7] GitHub Copilot (VS Code)..."
-append_rules "$REPO_ROOT/.github/copilot-instructions.md"
-
-# 5. Cursor
-echo "[5/7] Cursor..."
-write_cursor_rule "$REPO_ROOT/.cursor/rules/repo-documenter.mdc"
-
-# 6. Windsurf / Codeium
-echo "[6/7] Windsurf / Codeium..."
-append_rules "$REPO_ROOT/.windsurfrules"
-
-# 7. Optional Git hooks
 if [[ "$WITH_GIT_HOOKS" == "true" ]]; then
-  echo "[7/7] Installing local Git post-commit & post-merge hooks..."
-  bash "$PLUGIN_DEST/skills/sync-repo-docs/scripts/install_git_hook.sh" "$REPO_ROOT"
-else
-  echo "[7/7] Skipping Git hooks (pass --with-git-hooks to enable local commit tracking)."
+  bash "$SCRIPT_DIR/skills/sync-repo-docs/scripts/install_git_hook.sh" "$REPO_ROOT"
 fi
 
 echo ""
-echo "Done! Commit these files to Git so your whole team gets them automatically."
+echo "Done!"
